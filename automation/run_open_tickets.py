@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import logging
+import os
 import shutil
 import subprocess
 from collections import defaultdict
@@ -31,6 +33,8 @@ SNOW_LINK_BASE = (
 OPEN_TICKETS_REPO_DIR = Path.home() / ".sn-open-tickets-repo"
 OPEN_TICKETS_REPO_URL = "https://github.com/TcxddyLuLu/sn-open-tickets.git"
 OPEN_TICKETS_PAGES_URL = "https://tcxddylulu.github.io/sn-open-tickets/"
+OPEN_TICKETS_LOCK_FILE = SCRIPT_DIR / ".open_tickets_refresh.lock"
+_open_tickets_lock_handle = None
 
 
 def now_cst_str() -> str:
@@ -83,9 +87,64 @@ def fetch_rows() -> list[dict]:
         conn.close()
 
 
+def roster_name_by_employee_id() -> dict[str, str]:
+    """Roster display name per employee_id (for JSON labels + site grouping)."""
+    from run_dashboard import (
+        EMPLOYEE_IDS,
+        enrich_employee_name_to_id_map,
+        employee_name_to_id_map,
+    )
+
+    roster_path = SCRIPT_DIR / "dashboard-roster.json"
+    roster = json.loads(roster_path.read_text(encoding="utf-8"))
+    name_to_id = enrich_employee_name_to_id_map(employee_name_to_id_map())
+    id_to_roster: dict[str, str] = {}
+    for site in roster.get("sites") or []:
+        for raw in site.get("members") or []:
+            roster_name = str(raw or "").strip()
+            if not roster_name:
+                continue
+            eid = name_to_id.get(roster_name)
+            if not eid:
+                lower = roster_name.lower()
+                for key, val in name_to_id.items():
+                    if str(key).lower() == lower:
+                        eid = val
+                        break
+            if eid:
+                id_to_roster[eid] = roster_name
+    return id_to_roster
+
+
+def build_roster_employee_index() -> dict:
+    """Maps roster member display name → employee_id for the open-tickets UI."""
+    from run_dashboard import enrich_employee_name_to_id_map, employee_name_to_id_map
+
+    roster_path = SCRIPT_DIR / "dashboard-roster.json"
+    roster = json.loads(roster_path.read_text(encoding="utf-8"))
+    name_to_id = enrich_employee_name_to_id_map(employee_name_to_id_map())
+    roster_name_to_id: dict[str, str] = {}
+    for site in roster.get("sites") or []:
+        for raw in site.get("members") or []:
+            roster_name = str(raw or "").strip()
+            if not roster_name:
+                continue
+            eid = name_to_id.get(roster_name)
+            if not eid:
+                lower = roster_name.lower()
+                for key, val in name_to_id.items():
+                    if str(key).lower() == lower:
+                        eid = val
+                        break
+            if eid:
+                roster_name_to_id[roster_name] = eid
+    return {"roster_name_to_id": roster_name_to_id}
+
+
 def build_payload(rows: list[dict]) -> dict:
     from run_dashboard import EMPLOYEE_IDS, NAME_OVERRIDES
 
+    roster_names = roster_name_by_employee_id()
     by_id: dict[str, list[dict]] = defaultdict(list)
     names: dict[str, str] = {}
     for row in rows:
@@ -112,10 +171,11 @@ def build_payload(rows: list[dict]) -> dict:
         inc = sum(1 for t in tickets if t["ticket_type"] == "incident")
         task = sum(1 for t in tickets if t["ticket_type"] == "task")
         total_open += len(tickets)
+        display = roster_names.get(eid) or NAME_OVERRIDES.get(eid, names.get(eid, eid))
         employees.append(
             {
                 "employee_id": eid,
-                "employee_name": NAME_OVERRIDES.get(eid, names.get(eid, eid)),
+                "employee_name": display,
                 "open_incident_count": inc,
                 "open_task_count": task,
                 "open_total": len(tickets),
@@ -133,6 +193,11 @@ def build_payload(rows: list[dict]) -> dict:
 def write_outputs(payload: dict) -> Path:
     json_path = SCRIPT_DIR / "open_tickets.json"
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    index_path = SCRIPT_DIR / "roster-employee-index.json"
+    index_path.write_text(
+        json.dumps(build_roster_employee_index(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
     log.info("Wrote %s (%s open tickets)", json_path.name, payload["total_open"])
     return json_path
 
@@ -210,6 +275,14 @@ def push_to_github_pages() -> bool:
     shutil.copy2(SCRIPT_DIR / "open-tickets-app.js", repo / "open-tickets-app.js")
     shutil.copy2(SCRIPT_DIR / "open_tickets.json", repo / "open_tickets.json")
     shutil.copy2(SCRIPT_DIR / "dashboard-roster.json", repo / "dashboard-roster.json")
+    index_src = SCRIPT_DIR / "roster-employee-index.json"
+    if index_src.is_file():
+        shutil.copy2(index_src, repo / "roster-employee-index.json")
+    else:
+        (repo / "roster-employee-index.json").write_text(
+            json.dumps(build_roster_employee_index(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
     readme = repo / "README.md"
     if not readme.exists():
@@ -228,6 +301,7 @@ def push_to_github_pages() -> bool:
             "open-tickets-app.js",
             "open_tickets.json",
             "dashboard-roster.json",
+            "roster-employee-index.json",
             "README.md",
         ],
         capture_output=True,
@@ -262,6 +336,33 @@ def push_to_github_pages() -> bool:
     return True
 
 
+def _release_open_tickets_lock() -> None:
+    global _open_tickets_lock_handle
+    if _open_tickets_lock_handle is None:
+        return
+    try:
+        fcntl.flock(_open_tickets_lock_handle.fileno(), fcntl.LOCK_UN)
+        _open_tickets_lock_handle.close()
+    finally:
+        _open_tickets_lock_handle = None
+
+
+def _try_acquire_open_tickets_lock() -> bool:
+    global _open_tickets_lock_handle
+    try:
+        OPEN_TICKETS_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(OPEN_TICKETS_LOCK_FILE, "w")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()))
+        handle.flush()
+        _open_tickets_lock_handle = handle
+        return True
+    except OSError:
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Refresh standalone open-tickets site")
     parser.add_argument(
@@ -270,15 +371,22 @@ def main() -> int:
         help=f"Push to {OPEN_TICKETS_PAGES_URL}",
     )
     args = parser.parse_args()
+    if args.push and not _try_acquire_open_tickets_lock():
+        log.error("Another open-tickets refresh is already running")
+        return 3
     try:
-        payload = build_payload(fetch_rows())
-    except Exception as exc:
-        log.error("Query failed: %s", exc)
-        return 1
-    write_outputs(payload)
-    if args.push:
-        return 0 if push_to_github_pages() else 2
-    return 0
+        try:
+            payload = build_payload(fetch_rows())
+        except Exception as exc:
+            log.error("Query failed: %s", exc)
+            return 1
+        write_outputs(payload)
+        if args.push:
+            return 0 if push_to_github_pages() else 2
+        return 0
+    finally:
+        if args.push:
+            _release_open_tickets_lock()
 
 
 if __name__ == "__main__":
