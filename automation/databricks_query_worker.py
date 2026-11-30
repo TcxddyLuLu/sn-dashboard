@@ -58,3 +58,10 @@ def run_ticket_queries():
     from run_dashboard import _run_ticket_queries_once
 
     return _run_ticket_queries_once()
+
+
+def run_open_tickets_query():
+    _load_env()
+    from run_open_tickets import fetch_rows
+
+    return fetch_rows()

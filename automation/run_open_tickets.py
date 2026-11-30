@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Refresh open (not closed) INC/SCTASK per team member → standalone GitHub Pages site."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import shutil
+import subprocess
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+load_dotenv(SCRIPT_DIR / ".env")
+
+log = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+
+CST = ZoneInfo("Asia/Shanghai")
+OPEN_TICKETS_SQL = (SCRIPT_DIR / "open_tickets_query.sql").read_text(encoding="utf-8")
+SNOW_LINK_BASE = (
+    "https://niketech.service-now.com/now/nav/ui/classic/params/target/"
+)
+
+# Standalone site — not sn-dashboard (monthly completed tickets).
+OPEN_TICKETS_REPO_DIR = Path.home() / ".sn-open-tickets-repo"
+OPEN_TICKETS_REPO_URL = "https://github.com/TcxddyLuLu/sn-open-tickets.git"
+OPEN_TICKETS_PAGES_URL = "https://tcxddylulu.github.io/sn-open-tickets/"
+
+
+def now_cst_str() -> str:
+    return datetime.now(CST).strftime("%Y-%m-%d %H:%M")
+
+
+def build_sql() -> str:
+    from run_dashboard import EMPLOYEE_IDS
+
+    ids_q = ", ".join(f"'{eid}'" for eid in EMPLOYEE_IDS)
+    list_inline = ", ".join(f"'{eid}'" for eid in EMPLOYEE_IDS)
+    return (
+        OPEN_TICKETS_SQL.replace("__EMPLOYEE_ID_LIST__", list_inline)
+        .replace("__EMPLOYEE_ID_LIST_QUOTED__", ids_q)
+    )
+
+
+def snow_link(ticket_type: str, number: str) -> str:
+    table = "incident.do" if ticket_type == "incident" else "sc_task.do"
+    return f"{SNOW_LINK_BASE}{table}%3Fsysparm_query%3Dnumber%3D{number}"
+
+
+def fetch_rows() -> list[dict]:
+    from databricks_connect import ensure_databricks_http_path
+    import os
+    from databricks import sql as dbsql
+
+    ensure_databricks_http_path(SCRIPT_DIR / ".env")
+    sql = build_sql()
+    log.info("Querying open incidents & tasks…")
+    conn = dbsql.connect(
+        server_hostname=os.environ["DATABRICKS_SERVER_HOSTNAME"],
+        http_path=os.environ["DATABRICKS_HTTP_PATH"],
+        access_token=os.environ["DATABRICKS_TOKEN"],
+    )
+    try:
+        cur = conn.cursor()
+        cur.execute(sql)
+        cols = [d[0] for d in cur.description]
+        out = []
+        for row in cur.fetchall():
+            rec = dict(zip(cols, row))
+            tt = str(rec.get("ticket_type") or "")
+            num = str(rec.get("ticket_number") or "")
+            rec["snow_url"] = snow_link(tt, num) if num else ""
+            out.append(rec)
+        cur.close()
+        return out
+    finally:
+        conn.close()
+
+
+def build_payload(rows: list[dict]) -> dict:
+    from run_dashboard import EMPLOYEE_IDS, NAME_OVERRIDES
+
+    by_id: dict[str, list[dict]] = defaultdict(list)
+    names: dict[str, str] = {}
+    for row in rows:
+        eid = row["employee_id"]
+        names[eid] = NAME_OVERRIDES.get(eid, row.get("employee_name") or eid)
+        by_id[eid].append(
+            {
+                "ticket_number": row["ticket_number"],
+                "ticket_type": row["ticket_type"],
+                "state": row["state"],
+                "created_at": row["created_at"],
+                "short_description": (row.get("short_description") or "")[:200],
+                "snow_url": row.get("snow_url") or "",
+            }
+        )
+
+    employees = []
+    total_open = 0
+    for eid in EMPLOYEE_IDS:
+        tickets = sorted(
+            by_id.get(eid, []),
+            key=lambda t: (0 if t["ticket_type"] == "incident" else 1, t["created_at"] or ""),
+        )
+        inc = sum(1 for t in tickets if t["ticket_type"] == "incident")
+        task = sum(1 for t in tickets if t["ticket_type"] == "task")
+        total_open += len(tickets)
+        employees.append(
+            {
+                "employee_id": eid,
+                "employee_name": NAME_OVERRIDES.get(eid, names.get(eid, eid)),
+                "open_incident_count": inc,
+                "open_task_count": task,
+                "open_total": len(tickets),
+                "tickets": tickets,
+            }
+        )
+
+    return {
+        "updated_at": now_cst_str(),
+        "total_open": total_open,
+        "employees": employees,
+    }
+
+
+def write_outputs(payload: dict) -> Path:
+    json_path = SCRIPT_DIR / "open_tickets.json"
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("Wrote %s (%s open tickets)", json_path.name, payload["total_open"])
+    return json_path
+
+
+def _ensure_git_config_safe(repo: Path, gh_env: dict) -> None:
+    from run_dashboard import _ensure_git_config
+
+    _ensure_git_config(repo)
+    gh_cfg = gh_env.get("GH_CONFIG_DIR", "")
+    if not gh_cfg:
+        return
+    rd = str(repo)
+    subprocess.run(["git", "-C", rd, "config", "credential.helper", ""], capture_output=True)
+    subprocess.run(
+        ["git", "-C", rd, "config", "--add", "credential.helper", f"!env GH_CONFIG_DIR={gh_cfg} gh auth git-credential"],
+        capture_output=True,
+    )
+
+
+def _ensure_open_tickets_repo(env: dict) -> Path:
+    from run_dashboard import _git_run
+
+    repo = OPEN_TICKETS_REPO_DIR
+    if not (repo / ".git").exists():
+        log.info("Cloning %s …", OPEN_TICKETS_REPO_URL)
+        r = subprocess.run(
+            ["git", "clone", OPEN_TICKETS_REPO_URL, str(repo)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"git clone failed: {r.stderr}")
+    _ensure_git_config_safe(repo, env)
+    pull = _git_run(repo, ["pull", "--rebase", "--autostash"], env=env)
+    if pull.returncode != 0:
+        log.warning("git pull: %s", pull.stderr)
+    return repo
+
+
+def personal_gh_env() -> dict:
+    """GH_CONFIG_DIR in paths with apostrophes breaks gh auth git-credential on macOS."""
+    import os
+    import tempfile
+
+    cfg = Path(tempfile.gettempdir()) / "tcxddy-sn-gh"
+    cfg.mkdir(parents=True, exist_ok=True)
+    hosts_src = SCRIPT_DIR / ".gh" / "hosts.yml"
+    if hosts_src.is_file():
+        dest = cfg / "hosts.yml"
+        if not dest.exists() or hosts_src.stat().st_mtime > dest.stat().st_mtime:
+            shutil.copy2(hosts_src, dest)
+    return {**os.environ, "GH_CONFIG_DIR": str(cfg)}
+
+
+def push_to_github_pages() -> bool:
+    from run_dashboard import _ensure_gh_user, _git_run, GIT_NETWORK_TIMEOUT_SEC
+    import os
+
+    _ensure_gh_user()
+    gh_env = personal_gh_env()
+    _ensure_git_config_safe(OPEN_TICKETS_REPO_DIR, gh_env)
+
+    try:
+        repo = _ensure_open_tickets_repo(gh_env)
+    except RuntimeError as exc:
+        log.error("%s", exc)
+        log.error(
+            "Create repo first: gh repo create TcxddyLuLu/sn-open-tickets --public "
+            "--description 'Team open INC/SC Task (standalone)'"
+        )
+        return False
+
+    shutil.copy2(SCRIPT_DIR / "open-tickets.html", repo / "index.html")
+    shutil.copy2(SCRIPT_DIR / "open-tickets-app.js", repo / "open-tickets-app.js")
+    shutil.copy2(SCRIPT_DIR / "open_tickets.json", repo / "open_tickets.json")
+    shutil.copy2(SCRIPT_DIR / "dashboard-roster.json", repo / "dashboard-roster.json")
+
+    readme = repo / "README.md"
+    if not readme.exists():
+        readme.write_text(
+            f"# sn-open-tickets\n\nStandalone open-ticket view: {OPEN_TICKETS_PAGES_URL}\n",
+            encoding="utf-8",
+        )
+
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "add",
+            "index.html",
+            "open-tickets-app.js",
+            "open_tickets.json",
+            "dashboard-roster.json",
+            "README.md",
+        ],
+        capture_output=True,
+    )
+    diff = subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--quiet"])
+    if diff.returncode == 0:
+        log.info("No changes to push")
+        log.info("Site: %s", OPEN_TICKETS_PAGES_URL)
+        return True
+
+    msg = f"Update open tickets {now_cst_str()} CST"
+    commit = subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", msg],
+        capture_output=True,
+        text=True,
+        env=gh_env,
+    )
+    if commit.returncode != 0:
+        log.error("commit failed: %s", commit.stderr)
+        return False
+    push = subprocess.run(
+        ["git", "-C", str(repo), "push", "-u", "origin", "main"],
+        capture_output=True,
+        text=True,
+        env=gh_env,
+        timeout=GIT_NETWORK_TIMEOUT_SEC,
+    )
+    if push.returncode != 0:
+        log.error("push failed: %s", push.stderr)
+        return False
+    log.info("Published: %s", OPEN_TICKETS_PAGES_URL)
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Refresh standalone open-tickets site")
+    parser.add_argument(
+        "--push",
+        action="store_true",
+        help=f"Push to {OPEN_TICKETS_PAGES_URL}",
+    )
+    args = parser.parse_args()
+    try:
+        payload = build_payload(fetch_rows())
+    except Exception as exc:
+        log.error("Query failed: %s", exc)
+        return 1
+    write_outputs(payload)
+    if args.push:
+        return 0 if push_to_github_pages() else 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

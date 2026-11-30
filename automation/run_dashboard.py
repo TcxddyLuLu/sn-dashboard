@@ -2207,6 +2207,8 @@ AUTOMATION_SYNC_FILES = [
     "team_tasks_query.sql",
     "team_member_incident.sql",
     "team_member_task.sql",
+    "open_tickets_query.sql",
+    "run_open_tickets.py",
     "dashboard.html",
     "employee-detail.html",
     "employee-detail-features.js",
