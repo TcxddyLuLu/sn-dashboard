@@ -253,9 +253,95 @@ def personal_gh_env() -> dict:
     return {**os.environ, "GH_CONFIG_DIR": str(cfg)}
 
 
+def is_ci_mode() -> bool:
+    return os.environ.get("CI", "").lower() == "true" or os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def open_tickets_pages_repo() -> Path:
+    override = os.environ.get("OPEN_TICKETS_REPO", "").strip()
+    if override:
+        return Path(override)
+    if is_ci_mode():
+        ws = os.environ.get("GITHUB_WORKSPACE", "").strip()
+        if ws:
+            return Path(ws)
+    return OPEN_TICKETS_REPO_DIR
+
+
+def stage_open_tickets_publish_files(repo: Path) -> None:
+    shutil.copy2(SCRIPT_DIR / "open-tickets.html", repo / "index.html")
+    shutil.copy2(SCRIPT_DIR / "open-tickets-app.js", repo / "open-tickets-app.js")
+    shutil.copy2(SCRIPT_DIR / "open_tickets.json", repo / "open_tickets.json")
+    shutil.copy2(SCRIPT_DIR / "dashboard-roster.json", repo / "dashboard-roster.json")
+    index_src = SCRIPT_DIR / "roster-employee-index.json"
+    if index_src.is_file():
+        shutil.copy2(index_src, repo / "roster-employee-index.json")
+    else:
+        (repo / "roster-employee-index.json").write_text(
+            json.dumps(build_roster_employee_index(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    readme = repo / "README.md"
+    if not readme.exists():
+        readme.write_text(
+            f"# sn-open-tickets\n\nStandalone open-ticket view: {OPEN_TICKETS_PAGES_URL}\n",
+            encoding="utf-8",
+        )
+
+
+_PUBLISH_GIT_FILES = [
+    "index.html",
+    "open-tickets-app.js",
+    "open_tickets.json",
+    "dashboard-roster.json",
+    "roster-employee-index.json",
+    "README.md",
+]
+
+
+def push_to_github_ci() -> bool:
+    from run_dashboard import GIT_NETWORK_TIMEOUT_SEC, _ci_git_pull_with_autostash
+
+    repo = open_tickets_pages_repo()
+    stage_open_tickets_publish_files(repo)
+    subprocess.run(["git", "config", "user.name", "github-actions[bot]"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"],
+        cwd=repo,
+        check=True,
+    )
+    subprocess.run(["git", "add", *_PUBLISH_GIT_FILES], cwd=repo, check=True)
+    if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=repo).returncode == 0:
+        log.info("GitHub Pages: no changes to push")
+        return True
+    msg = f"Update open tickets {now_cst_str()} CST"
+    subprocess.run(["git", "commit", "-m", msg], cwd=repo, check=True)
+    if not _ci_git_pull_with_autostash(repo):
+        log.error("CI git pull failed")
+        return False
+    try:
+        push = subprocess.run(
+            ["git", "push"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=GIT_NETWORK_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        log.error("CI git push timed out")
+        return False
+    if push.returncode != 0:
+        log.error("CI git push failed: %s", push.stderr)
+        return False
+    log.info("Published: %s", OPEN_TICKETS_PAGES_URL)
+    return True
+
+
 def push_to_github_pages() -> bool:
-    from run_dashboard import _ensure_gh_user, _git_run, GIT_NETWORK_TIMEOUT_SEC
-    import os
+    if is_ci_mode():
+        return push_to_github_ci()
+
+    from run_dashboard import _ensure_gh_user, GIT_NETWORK_TIMEOUT_SEC
 
     _ensure_gh_user()
     gh_env = personal_gh_env()
@@ -271,41 +357,9 @@ def push_to_github_pages() -> bool:
         )
         return False
 
-    shutil.copy2(SCRIPT_DIR / "open-tickets.html", repo / "index.html")
-    shutil.copy2(SCRIPT_DIR / "open-tickets-app.js", repo / "open-tickets-app.js")
-    shutil.copy2(SCRIPT_DIR / "open_tickets.json", repo / "open_tickets.json")
-    shutil.copy2(SCRIPT_DIR / "dashboard-roster.json", repo / "dashboard-roster.json")
-    index_src = SCRIPT_DIR / "roster-employee-index.json"
-    if index_src.is_file():
-        shutil.copy2(index_src, repo / "roster-employee-index.json")
-    else:
-        (repo / "roster-employee-index.json").write_text(
-            json.dumps(build_roster_employee_index(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+    stage_open_tickets_publish_files(repo)
 
-    readme = repo / "README.md"
-    if not readme.exists():
-        readme.write_text(
-            f"# sn-open-tickets\n\nStandalone open-ticket view: {OPEN_TICKETS_PAGES_URL}\n",
-            encoding="utf-8",
-        )
-
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo),
-            "add",
-            "index.html",
-            "open-tickets-app.js",
-            "open_tickets.json",
-            "dashboard-roster.json",
-            "roster-employee-index.json",
-            "README.md",
-        ],
-        capture_output=True,
-    )
+    subprocess.run(["git", "-C", str(repo), "add", *_PUBLISH_GIT_FILES], capture_output=True)
     diff = subprocess.run(["git", "-C", str(repo), "diff", "--cached", "--quiet"])
     if diff.returncode == 0:
         log.info("No changes to push")
@@ -334,6 +388,34 @@ def push_to_github_pages() -> bool:
         return False
     log.info("Published: %s", OPEN_TICKETS_PAGES_URL)
     return True
+
+
+def published_data_age_minutes() -> float | None:
+    """Minutes since open_tickets.json updated_at on the live Pages repo."""
+    path = open_tickets_pages_repo() / "open_tickets.json"
+    if not path.is_file():
+        path = SCRIPT_DIR / "open_tickets.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        stamp = str(data.get("updated_at") or "").strip()
+        if not stamp:
+            return None
+        updated = datetime.strptime(stamp, "%Y-%m-%d %H:%M").replace(tzinfo=CST)
+        return (datetime.now(CST) - updated).total_seconds() / 60.0
+    except (json.JSONDecodeError, ValueError, OSError):
+        return None
+
+
+def should_skip_ci_refresh(max_age_minutes: int) -> bool:
+    age = published_data_age_minutes()
+    if age is None:
+        return False
+    if age <= max_age_minutes:
+        log.info("GHA: data updated %.0f min ago — skipping (Mac may have run)", age)
+        return True
+    return False
 
 
 def _release_open_tickets_lock() -> None:
@@ -370,11 +452,28 @@ def main() -> int:
         action="store_true",
         help=f"Push to {OPEN_TICKETS_PAGES_URL}",
     )
+    parser.add_argument(
+        "--ci",
+        action="store_true",
+        help="GitHub Actions mode (use GITHUB_WORKSPACE for Pages repo)",
+    )
+    parser.add_argument(
+        "--skip-if-fresh",
+        nargs="?",
+        type=int,
+        const=55,
+        metavar="MINUTES",
+        help="Skip Databricks query if published JSON is newer than N minutes (GHA)",
+    )
     args = parser.parse_args()
+    if args.ci:
+        os.environ["CI"] = "true"
     if args.push and not _try_acquire_open_tickets_lock():
         log.error("Another open-tickets refresh is already running")
         return 3
     try:
+        if args.skip_if_fresh is not None and should_skip_ci_refresh(args.skip_if_fresh):
+            return 0
         try:
             payload = build_payload(fetch_rows())
         except Exception as exc:

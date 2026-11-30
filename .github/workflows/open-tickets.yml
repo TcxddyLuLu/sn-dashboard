@@ -1,0 +1,54 @@
+name: Update Open Tickets
+
+on:
+  schedule:
+    # 09:00–17:00 CST 整点（UTC 1–9 点 0 分）
+    - cron: "0 1,2,3,4,5,6,7,8,9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sn-open-tickets-refresh
+  cancel-in-progress: true
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout Pages repo
+        uses: actions/checkout@v4
+
+      - name: Checkout automation (sn-dashboard)
+        uses: actions/checkout@v4
+        with:
+          repository: TcxddyLuLu/sn-dashboard
+          path: sn-automation
+
+      - name: Verify Databricks secrets
+        run: |
+          test -n "${{ secrets.DATABRICKS_SERVER_HOSTNAME }}" || { echo "Missing DATABRICKS_SERVER_HOSTNAME"; exit 1; }
+          test -n "${{ secrets.DATABRICKS_HTTP_PATH }}" || { echo "Missing DATABRICKS_HTTP_PATH"; exit 1; }
+          test -n "${{ secrets.DATABRICKS_TOKEN }}" || { echo "Missing DATABRICKS_TOKEN"; exit 1; }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        working-directory: sn-automation/automation
+        run: pip install -r requirements-ci.txt
+
+      - name: Refresh open tickets from Databricks
+        working-directory: sn-automation/automation
+        env:
+          CI: "true"
+          PYTHONDONTWRITEBYTECODE: "1"
+          OPEN_TICKETS_REPO: ${{ github.workspace }}
+          DATABRICKS_SERVER_HOSTNAME: ${{ secrets.DATABRICKS_SERVER_HOSTNAME }}
+          DATABRICKS_HTTP_PATH: ${{ secrets.DATABRICKS_HTTP_PATH }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: python run_open_tickets.py --ci --push --skip-if-fresh 55
