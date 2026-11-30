@@ -31,10 +31,7 @@ open_incidents AS (
     i.number AS ticket_number,
     'incident' AS ticket_type,
     i.state,
-    DATE_FORMAT(
-      convert_timezone('UTC', 'Asia/Shanghai', CAST(i.sys_created_on AS TIMESTAMP)),
-      'yyyy-MM-dd HH:mm'
-    ) AS created_at,
+    i.sys_created_on AS created_at,
     i.short_description
   FROM published_domain.rese_prd_servicenow.incident i
   INNER JOIN employee_names n ON i.assigned_to = n.employee_name
@@ -47,10 +44,7 @@ open_tasks AS (
     t.number AS ticket_number,
     'task' AS ticket_type,
     t.state,
-    DATE_FORMAT(
-      convert_timezone('UTC', 'Asia/Shanghai', CAST(t.sys_created_on AS TIMESTAMP)),
-      'yyyy-MM-dd HH:mm'
-    ) AS created_at,
+    t.sys_created_on AS created_at,
     t.short_description
   FROM published_domain.rese_prd_servicenow.sc_task t
   INNER JOIN employee_names n ON t.assigned_to = n.employee_name

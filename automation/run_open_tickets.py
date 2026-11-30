@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -24,6 +24,41 @@ log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 CST = ZoneInfo("Asia/Shanghai")
+UTC = ZoneInfo("UTC")
+_CREATED_AT_FMTS = (
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%d %H:%M:%S.%f",
+)
+
+
+def format_created_at_cst(value) -> str:
+    """sys_created_on in lake is UTC; match ServiceNow Asia/Shanghai display."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        dt = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        return dt.astimezone(CST).strftime("%Y-%m-%d %H:%M")
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=UTC).astimezone(CST).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+    text = str(value).strip()
+    if not text:
+        return ""
+    if text.isdigit():
+        sec = int(text[:13]) // 1000 if len(text) >= 13 else int(text)
+        return datetime.fromtimestamp(sec, tz=UTC).astimezone(CST).strftime("%Y-%m-%d %H:%M")
+    cleaned = text.replace("T", " ").replace("Z", "").strip()[:26]
+    for fmt in _CREATED_AT_FMTS:
+        width = 26 if "%f" in fmt else (19 if "%S" in fmt else 16)
+        try:
+            dt = datetime.strptime(cleaned[:width], fmt).replace(tzinfo=UTC)
+            return dt.astimezone(CST).strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    return cleaned[:16]
 OPEN_TICKETS_SQL = (SCRIPT_DIR / "open_tickets_query.sql").read_text(encoding="utf-8")
 SNOW_LINK_BASE = (
     "https://niketech.service-now.com/now/nav/ui/classic/params/target/"
@@ -80,6 +115,7 @@ def fetch_rows() -> list[dict]:
             tt = str(rec.get("ticket_type") or "")
             num = str(rec.get("ticket_number") or "")
             rec["snow_url"] = snow_link(tt, num) if num else ""
+            rec["created_at"] = format_created_at_cst(rec.get("created_at"))
             out.append(rec)
         cur.close()
         return out
