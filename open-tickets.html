@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>未关工单 · Team Open Tickets</title>
+<script src="open-tickets-features.js" defer></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Microsoft YaHei', sans-serif;
+    background: #f1f5f9;
+    color: #1e293b;
+    padding: 20px;
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; }
+  .header {
+    background: linear-gradient(135deg, #0f172a 0%, #334155 100%);
+    color: #fff;
+    border-radius: 14px;
+    padding: 22px 26px;
+    margin-bottom: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 12px;
+    align-items: center;
+  }
+  .header h1 { font-size: 22px; }
+  .header .meta { font-size: 13px; opacity: .85; }
+  .nav a { color: #bfdbfe; margin-left: 14px; font-size: 13px; text-decoration: none; }
+  .nav a:hover { text-decoration: underline; }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .card {
+    background: #fff;
+    border-radius: 10px;
+    padding: 14px 16px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.06);
+  }
+  .card .label { font-size: 11px; color: #64748b; font-weight: 600; text-transform: uppercase; }
+  .card .val { font-size: 28px; font-weight: 700; margin-top: 2px; }
+  .filters {
+    background: #fff;
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    font-size: 13px;
+  }
+  .filters input {
+    flex: 1;
+    min-width: 200px;
+    padding: 8px 10px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+  }
+  .filters label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .site-block { margin-bottom: 18px; }
+  .site-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #475569;
+    letter-spacing: .04em;
+    margin: 8px 0 10px 4px;
+    text-transform: uppercase;
+  }
+  .emp-section {
+    background: #fff;
+    border-radius: 12px;
+    margin-bottom: 12px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.05);
+    overflow: hidden;
+  }
+  .emp-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    cursor: pointer;
+  }
+  .emp-head h2 { font-size: 16px; font-weight: 600; }
+  .badges { display: flex; gap: 8px; font-size: 12px; }
+  .badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .badge.inc { background: #dbeafe; color: #1d4ed8; }
+  .badge.task { background: #ffedd5; color: #c2410c; }
+  .badge.zero { background: #e2e8f0; color: #64748b; }
+  .emp-body { padding: 0 0 4px; }
+  .emp-section.collapsed .emp-body { display: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 14px; text-align: left; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+  th { font-size: 11px; color: #64748b; text-transform: uppercase; font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  .type-inc { color: #2563eb; font-weight: 600; }
+  .type-task { color: #ea580c; font-weight: 600; }
+  .empty { padding: 14px 16px; color: #94a3b8; font-size: 13px; }
+  .err { background: #fef2f2; color: #b91c1c; padding: 12px 16px; border-radius: 8px; margin-bottom: 12px; }
+  @media (max-width: 700px) {
+    .cards { grid-template-columns: 1fr; }
+    table, thead, tbody, th, td, tr { display: block; }
+    th { display: none; }
+    td { border: none; padding: 6px 14px; }
+    td::before {
+      content: attr(data-label);
+      font-weight: 600;
+      color: #64748b;
+      display: inline-block;
+      width: 72px;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="header">
+    <div>
+      <h1>未关工单 · Open INC &amp; SC Task</h1>
+      <div class="meta">指派给团队成员、尚未关闭的单子 · 创建时间为北京时间</div>
+    </div>
+    <div class="nav">
+      <div class="meta" id="updatedLine">加载中…</div>
+      <a href="index.html">← 月度看板</a>
+      <a href="tickets.html">Excel 明细</a>
+    </div>
+  </header>
+
+  <div id="summaryCards" class="cards">
+    <div class="card"><div class="label">未关总数</div><div class="val" id="sumAll">—</div></div>
+    <div class="card"><div class="label">未关 Incident</div><div class="val" id="sumInc" style="color:#2563eb">—</div></div>
+    <div class="card"><div class="label">未关 SC Task</div><div class="val" id="sumTask" style="color:#ea580c">—</div></div>
+  </div>
+
+  <div class="filters">
+    <input type="search" id="searchBox" placeholder="搜索姓名、单号、描述…" autocomplete="off">
+    <label><input type="checkbox" id="hideEmpty"> 隐藏无未关单的人</label>
+    <label><input type="checkbox" id="onlyOpen"> 只展开有未关单的人</label>
+  </div>
+
+  <div id="errorBox" class="err" style="display:none"></div>
+  <div id="content"></div>
+</div>
+</body>
+</html>
