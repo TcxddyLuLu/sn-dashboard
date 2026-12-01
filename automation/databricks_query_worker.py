@@ -60,6 +60,13 @@ def run_ticket_queries():
     return _run_ticket_queries_once()
 
 
+def run_open_tickets_fetch():
+    _load_env()
+    from run_open_tickets import _fetch_rows_direct
+
+    return _fetch_rows_direct()
+
+
 def run_open_tickets_query():
     _load_env()
     from run_open_tickets import fetch_rows

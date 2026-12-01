@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 from collections import defaultdict
 from datetime import date, datetime
 from pathlib import Path
@@ -88,6 +89,9 @@ OPEN_TICKETS_REPO_DIR = Path.home() / ".sn-open-tickets-repo"
 OPEN_TICKETS_REPO_URL = "https://github.com/TcxddyLuLu/sn-open-tickets.git"
 OPEN_TICKETS_PAGES_URL = "https://tcxddylulu.github.io/sn-open-tickets/"
 OPEN_TICKETS_LOCK_FILE = SCRIPT_DIR / ".open_tickets_refresh.lock"
+OPEN_TICKETS_QUERY_TIMEOUT_SEC = int(
+    os.environ.get("OPEN_TICKETS_QUERY_TIMEOUT_SEC", "900")
+)
 _open_tickets_lock_handle = None
 
 
@@ -111,9 +115,8 @@ def snow_link(ticket_type: str, number: str) -> str:
     return f"{SNOW_LINK_BASE}{table}%3Fsysparm_query%3Dnumber%3D{number}"
 
 
-def fetch_rows() -> list[dict]:
+def _fetch_rows_direct() -> list[dict]:
     from databricks_connect import ensure_databricks_http_path
-    import os
     from databricks import sql as dbsql
 
     ensure_databricks_http_path(SCRIPT_DIR / ".env")
@@ -140,6 +143,16 @@ def fetch_rows() -> list[dict]:
         return out
     finally:
         conn.close()
+
+
+def fetch_rows() -> list[dict]:
+    from databricks_connect import run_with_hard_timeout
+
+    return run_with_hard_timeout(
+        "databricks_query_worker:run_open_tickets_fetch",
+        OPEN_TICKETS_QUERY_TIMEOUT_SEC,
+        "open tickets query",
+    )
 
 
 def roster_name_by_employee_id() -> dict[str, str]:
@@ -496,7 +509,7 @@ def _try_acquire_open_tickets_lock() -> bool:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         handle.seek(0)
         handle.truncate()
-        handle.write(str(os.getpid()))
+        handle.write(f"{os.getpid()}\n{time.time():.0f}\n")
         handle.flush()
         _open_tickets_lock_handle = handle
         return True
