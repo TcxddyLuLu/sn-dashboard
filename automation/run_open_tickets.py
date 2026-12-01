@@ -186,6 +186,9 @@ def build_payload(rows: list[dict]) -> dict:
     for row in rows:
         eid = row["employee_id"]
         names[eid] = NAME_OVERRIDES.get(eid, row.get("employee_name") or eid)
+        sla_left = row.get("business_time_left")
+        if sla_left is not None:
+            sla_left = str(sla_left).strip() or None
         by_id[eid].append(
             {
                 "ticket_number": row["ticket_number"],
@@ -194,6 +197,7 @@ def build_payload(rows: list[dict]) -> dict:
                 "created_at": row["created_at"],
                 "short_description": (row.get("short_description") or "")[:200],
                 "snow_url": row.get("snow_url") or "",
+                "business_time_left": sla_left if row.get("ticket_type") == "task" else None,
             }
         )
 

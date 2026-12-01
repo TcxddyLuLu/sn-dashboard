@@ -24,6 +24,20 @@ employee_names AS (
     SELECT * FROM sys_user_names
   ) n ON e.employee_id = n.employee_id
 ),
+task_sla_active AS (
+  SELECT TASK AS ticket_number, BUSINESS_TIME_LEFT AS business_time_left
+  FROM (
+    SELECT
+      TASK,
+      BUSINESS_TIME_LEFT,
+      ROW_NUMBER() OVER (PARTITION BY TASK ORDER BY START_TIME DESC) AS rn
+    FROM published_domain.rese_prd_servicenow.task_sla
+    WHERE ACTIVE = true
+      AND BUSINESS_TIME_LEFT IS NOT NULL
+      AND TRIM(BUSINESS_TIME_LEFT) <> ''
+  ) ranked
+  WHERE rn = 1
+),
 open_incidents AS (
   SELECT
     n.employee_id,
@@ -32,7 +46,8 @@ open_incidents AS (
     'incident' AS ticket_type,
     i.state,
     i.sys_created_on AS created_at,
-    i.short_description
+    i.short_description,
+    CAST(NULL AS STRING) AS business_time_left
   FROM published_domain.rese_prd_servicenow.incident i
   INNER JOIN employee_names n ON i.assigned_to = n.employee_name
   WHERE i.state NOT IN ('Resolved', 'Closed', 'Canceled', 'Cancelled')
@@ -45,14 +60,16 @@ open_tasks AS (
     'task' AS ticket_type,
     t.state,
     t.sys_created_on AS created_at,
-    t.short_description
+    t.short_description,
+    sla.business_time_left
   FROM published_domain.rese_prd_servicenow.sc_task t
   INNER JOIN employee_names n ON t.assigned_to = n.employee_name
+  LEFT JOIN task_sla_active sla ON sla.ticket_number = t.number
   WHERE t.state NOT IN (
     'Resolved', 'Closed', 'Closed Complete', 'Closed Incomplete', 'Canceled', 'Cancelled'
   )
 )
-SELECT employee_id, employee_name, ticket_number, ticket_type, state, created_at, short_description
+SELECT employee_id, employee_name, ticket_number, ticket_type, state, created_at, short_description, business_time_left
 FROM open_incidents
 UNION ALL
 SELECT employee_id, employee_name, ticket_number, ticket_type, state, created_at, short_description
