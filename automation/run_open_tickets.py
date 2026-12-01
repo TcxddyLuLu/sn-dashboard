@@ -25,6 +25,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 CST = ZoneInfo("Asia/Shanghai")
 UTC = ZoneInfo("UTC")
+# Rese lake stores US/Pacific wall clock on sys_created_on (often labeled UTC in JDBC).
+PACIFIC = ZoneInfo("America/Los_Angeles")
 _CREATED_AT_FMTS = (
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d %H:%M",
@@ -33,20 +35,37 @@ _CREATED_AT_FMTS = (
 )
 
 
+def _lake_created_on_to_cst(value: datetime) -> datetime:
+    """Interpret lake sys_created_on wall clock as America/Los_Angeles → Asia/Shanghai."""
+    if value.tzinfo is not None:
+        wall = value.astimezone(UTC).replace(tzinfo=None)
+    else:
+        wall = value
+    return wall.replace(tzinfo=PACIFIC).astimezone(CST)
+
+
 def format_created_at_cst(value) -> str:
-    """sys_created_on in lake is UTC; match ServiceNow Asia/Shanghai display."""
+    """sys_created_on in lake → ServiceNow Asia/Shanghai display."""
     if value is None:
         return ""
     if isinstance(value, datetime):
-        dt = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-        return dt.astimezone(CST).strftime("%Y-%m-%d %H:%M")
+        return _lake_created_on_to_cst(value).strftime("%Y-%m-%d %H:%M")
     if isinstance(value, date):
-        return datetime(value.year, value.month, value.day, tzinfo=UTC).astimezone(CST).strftime(
-            "%Y-%m-%d %H:%M"
+        return (
+            datetime(value.year, value.month, value.day, tzinfo=PACIFIC)
+            .astimezone(CST)
+            .strftime("%Y-%m-%d %H:%M")
         )
     text = str(value).strip()
     if not text:
         return ""
+    # CST wall clock from SQL date_format(..., 'yyyy-MM-dd HH:mm') — no seconds in string.
+    if len(text) == 16 and text[4] == "-" and text[7] == "-" and text[10] == " ":
+        try:
+            datetime.strptime(text, "%Y-%m-%d %H:%M")
+            return text
+        except ValueError:
+            pass
     if text.isdigit():
         sec = int(text[:13]) // 1000 if len(text) >= 13 else int(text)
         return datetime.fromtimestamp(sec, tz=UTC).astimezone(CST).strftime("%Y-%m-%d %H:%M")
@@ -54,7 +73,7 @@ def format_created_at_cst(value) -> str:
     for fmt in _CREATED_AT_FMTS:
         width = 26 if "%f" in fmt else (19 if "%S" in fmt else 16)
         try:
-            dt = datetime.strptime(cleaned[:width], fmt).replace(tzinfo=UTC)
+            dt = datetime.strptime(cleaned[:width], fmt).replace(tzinfo=PACIFIC)
             return dt.astimezone(CST).strftime("%Y-%m-%d %H:%M")
         except ValueError:
             continue

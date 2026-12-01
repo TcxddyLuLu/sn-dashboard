@@ -1,5 +1,5 @@
 -- Open (not closed) incidents & SC tasks per team member (assigned_to = display name).
--- Timestamps shown in Asia/Shanghai.
+-- Timestamps: lake sys_created_on is US/Pacific wall clock → Asia/Shanghai for display.
 
 WITH employees AS (
   SELECT EXPLODE(ARRAY(
@@ -45,7 +45,13 @@ open_incidents AS (
     i.number AS ticket_number,
     'incident' AS ticket_type,
     i.state,
-    i.sys_created_on AS created_at,
+    date_format(
+      from_utc_timestamp(
+        to_utc_timestamp(cast(i.sys_created_on AS TIMESTAMP), 'America/Los_Angeles'),
+        'Asia/Shanghai'
+      ),
+      'yyyy-MM-dd HH:mm'
+    ) AS created_at,
     i.short_description,
     CAST(NULL AS STRING) AS business_time_left
   FROM published_domain.rese_prd_servicenow.incident i
@@ -59,7 +65,13 @@ open_tasks AS (
     t.number AS ticket_number,
     'task' AS ticket_type,
     t.state,
-    t.sys_created_on AS created_at,
+    date_format(
+      from_utc_timestamp(
+        to_utc_timestamp(cast(t.sys_created_on AS TIMESTAMP), 'America/Los_Angeles'),
+        'Asia/Shanghai'
+      ),
+      'yyyy-MM-dd HH:mm'
+    ) AS created_at,
     t.short_description,
     sla.business_time_left
   FROM published_domain.rese_prd_servicenow.sc_task t
