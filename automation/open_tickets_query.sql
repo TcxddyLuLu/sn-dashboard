@@ -72,6 +72,6 @@ open_tasks AS (
 SELECT employee_id, employee_name, ticket_number, ticket_type, state, created_at, short_description, business_time_left
 FROM open_incidents
 UNION ALL
-SELECT employee_id, employee_name, ticket_number, ticket_type, state, created_at, short_description
+SELECT employee_id, employee_name, ticket_number, ticket_type, state, created_at, short_description, business_time_left
 FROM open_tasks
 ORDER BY employee_name, ticket_type, created_at DESC, ticket_number
